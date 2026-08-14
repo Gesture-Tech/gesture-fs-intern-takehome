@@ -12,6 +12,7 @@ Useful docs:
   - HuggingFace pipelines: https://python.langchain.com/docs/integrations/llms/huggingface_pipelines/
 """
 
+import argparse
 import os
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 from src.knowledge_base import build_knowledge_base
@@ -81,8 +82,23 @@ def ask_question(vector_store, llm, question: str) -> dict:
             "sources" -> list[str]: the chunk texts that were retrieved
     """
     # TODO: implement this (~6-8 lines)
-    raise NotImplementedError("TODO 1: Implement ask_question")
+    if not question or not question.strip():
+        return {"answer": "Please provide a valid question.", "sources": []}
 
+    docs = vector_store.similarity_search(question, k=3)
+    context = "\n\n".join([doc.page_content for doc in docs])
+    prompt = PROMPT_TEMPLATE.format(context=context, question=question)
+    result = llm(prompt)
+    answer = result[0]["generated_text"].strip()
+
+    return {"answer": answer, "sources": [doc.page_content for doc in docs]}
+
+def print_result(result: dict) -> None:
+    """Print the answer and sources in a readable format."""
+    print("\n📄 Sources:")
+    for index, source in enumerate(result["sources"], start=1):
+        print(f"  {index}. {source}")
+    print(f"\n💬 Answer: {result['answer']}\n")
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 2: Complete the interactive loop
@@ -100,11 +116,28 @@ def main():
          - Calls ask_question() with their input
          - Prints the retrieved sources and the answer
     """
-    data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
 
     # TODO: implement this (~10-12 lines)
-    raise NotImplementedError("TODO 2: Complete the interactive loop")
+    parser = argparse.ArgumentParser(description="Interactive Q&A with knowledge base")
+    parser.add_argument("--query", type=str, help="Ask one question and exit")
+    args, _ = parser.parse_known_args()
 
+    data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
+    vector_store = build_knowledge_base(data_dir)
+    llm = get_llm()
+
+    if args.query:
+        print_result(ask_question(vector_store, llm, args.query))
+        return
+    print("Welcome to the interactive Q&A! Type 'quit' to exit.")
+    while True:
+        question = input("> ").strip()
+        if question.lower() == "quit":
+            break
+        if not question:
+            print("Please enter a question.")
+            continue
+        print_result(ask_question(vector_store, llm, question))
 
 if __name__ == "__main__":
     main()
