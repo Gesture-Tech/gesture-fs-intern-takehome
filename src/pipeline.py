@@ -1,26 +1,14 @@
-"""
-Document Q&A Pipeline — YOUR WORK GOES HERE.
-
-The knowledge base (loading, chunking, vector store) is already built
-for you in knowledge_base.py. Your job is to:
-
-  1. Retrieve relevant chunks and generate an answer
-  2. Wire it up into an interactive CLI
-
-Useful docs:
-  - Vector store search: https://python.langchain.com/docs/how_to/vectorstores/
-  - HuggingFace pipelines: https://python.langchain.com/docs/integrations/llms/huggingface_pipelines/
-"""
-
 import os
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 from src.knowledge_base import build_knowledge_base
+from typing import Dict, List, Any, Callable
+from langchain_community.vectorstores import FAISS
 
 
 # ──────────────────────────────────────────────
 # Provided: local LLM (no API key needed)
 # ──────────────────────────────────────────────
-def get_llm():
+def get_llm() -> Callable:
     """Return a callable local LLM using flan-t5-base.
 
     Downloads ~1GB on first run, then cached.
@@ -58,52 +46,73 @@ Answer:"""
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 1: Implement ask_question
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def ask_question(vector_store, llm, question: str) -> dict:
-    """Retrieve relevant chunks and generate an answer.
+def ask_question(vector_store: FAISS, llm: Callable, question: str) -> dict[str, Any]:
+    docs = vector_store.similarity_search(question,k=3)
 
-    Steps:
-      1. Use vector_store.similarity_search(question, k=3) to get
-         the top 3 most relevant document chunks.
-      2. Combine the chunk text into a single context string.
-         (Hint: each chunk has a .page_content attribute)
-      3. Format the PROMPT_TEMPLATE with the context and question.
-      4. Pass the formatted prompt to llm(...) and extract the
-         generated text from the result.
+    context = "\n\n".join([doc.page_content for doc in docs])
 
-    Args:
-        vector_store: FAISS vector store from knowledge_base.py
-        llm: Callable from get_llm()
-        question: The user's question string
+    prompt = PROMPT_TEMPLATE.format(context=context, question=question)
 
-    Returns:
-        dict with two keys:
-            "answer"  -> str: the generated answer
-            "sources" -> list[str]: the chunk texts that were retrieved
-    """
-    # TODO: implement this (~6-8 lines)
-    raise NotImplementedError("TODO 1: Implement ask_question")
+    result = llm(prompt)
+
+    answer = result[0]["generated_text"]
+
+    sources = [doc.page_content for doc in docs]
+    return {"answer": answer, "sources": sources}
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 2: Complete the interactive loop
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def main():
-    """Interactive Q&A loop.
-
-    Steps:
-      1. Build the knowledge base using build_knowledge_base()
-         with the data/ directory path.
-      2. Load the LLM using get_llm().
-      3. Start a loop that:
-         - Prompts the user for a question with input()
-         - Exits if they type "quit"
-         - Calls ask_question() with their input
-         - Prints the retrieved sources and the answer
-    """
+def main() -> None:
+    import sys
+    
     data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
-
-    # TODO: implement this (~10-12 lines)
-    raise NotImplementedError("TODO 2: Complete the interactive loop")
+    
+    print("Loading knowledge base...")
+    vector_store = build_knowledge_base(data_dir)
+    
+    print("Loading model...")
+    llm = get_llm()
+    print("Ready.\n")
+    
+    # Check for --query argument
+    if len(sys.argv) > 1 and sys.argv[1] == "--query":
+        if len(sys.argv) < 3:
+            print("Usage: python3 -m src.pipeline --query 'your question'")
+            return
+        
+        question = " ".join(sys.argv[2:])
+        result = ask_question(vector_store, llm, question)
+        
+        print("\nSources:")
+        for i, source in enumerate(result["sources"], 1):
+            print(f"  {i}. {source[:100]}...")
+        
+        print(f"\nA: {result['answer']}\n")
+        return
+    
+    # Interactive mode
+    while True:
+        try:
+            question = input("Q: ").strip()
+        except KeyboardInterrupt:
+            print("\nbye")
+            break
+        
+        if not question:
+            continue
+        
+        if question == "quit":
+            break
+        
+        result = ask_question(vector_store, llm, question)
+        
+        print("\nSources:")
+        for i, source in enumerate(result["sources"], 1):
+            print(f"  {i}. {source[:100]}...")
+        
+        print(f"\nA: {result['answer']}\n")
 
 
 if __name__ == "__main__":

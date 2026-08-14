@@ -95,3 +95,34 @@ class TestAnswerGeneration:
         assert "2,500" in answer or "2500" in answer or "starter" in answer, (
             "Answer should address the pricing question"
         )
+
+
+# ────────────────────────────────
+# Additional test cases
+# ────────────────────────────────
+class TestBonusFeatures:
+    def test_answer_length_reasonable(self, vector_store, llm):
+        result = ask_question(vector_store, llm, "What is your company?")
+        assert len(result["answer"]) > 5, "Answer should have meaningful content"
+        assert len(result["answer"]) < 500, "Answer should not be excessively long"
+    
+    def test_multiple_questions_different_answers(self, vector_store, llm):
+        r1 = ask_question(vector_store, llm, "What is pricing?")
+        r2 = ask_question(vector_store, llm, "How does onboarding work?")
+        assert r1["answer"] != r2["answer"], "Different questions should get different answers"
+    
+    def test_answer_contains_relevant_info(self, vector_store, llm):
+        result = ask_question(vector_store, llm, "What packages do you offer?")
+        answer = result["answer"]
+        assert len(answer) > 10, "Answer should contain meaningful information"
+        assert answer.strip(), "Answer should not be empty"
+    
+    def test_sources_are_unique(self, vector_store, llm):
+        result = ask_question(vector_store, llm, "Tell me about your services")
+        sources = result["sources"]
+        assert len(sources) == len(set(sources)), "Sources should not have duplicates"
+    
+    def test_empty_sources_never_returned(self, vector_store, llm):
+        result = ask_question(vector_store, llm, "random gibberish xyz abc")
+        assert len(result["sources"]) > 0, "Should always return at least one source"
+        assert all(source.strip() for source in result["sources"]), "Sources should not be empty strings"
