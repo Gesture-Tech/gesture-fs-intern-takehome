@@ -1,26 +1,14 @@
-"""
-Document Q&A Pipeline — YOUR WORK GOES HERE.
-
-The knowledge base (loading, chunking, vector store) is already built
-for you in knowledge_base.py. Your job is to:
-
-  1. Retrieve relevant chunks and generate an answer
-  2. Wire it up into an interactive CLI
-
-Useful docs:
-  - Vector store search: https://python.langchain.com/docs/how_to/vectorstores/
-  - HuggingFace pipelines: https://python.langchain.com/docs/integrations/llms/huggingface_pipelines/
-"""
-
 import os
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 from src.knowledge_base import build_knowledge_base
+from typing import Dict, List, Any, Callable
+from langchain_community.vectorstores import FAISS
 
 
 # ──────────────────────────────────────────────
 # Provided: local LLM (no API key needed)
 # ──────────────────────────────────────────────
-def get_llm():
+def get_llm() -> Callable:
     """Return a callable local LLM using flan-t5-base.
 
     Downloads ~1GB on first run, then cached.
@@ -58,7 +46,7 @@ Answer:"""
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 1: Implement ask_question
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def ask_question(vector_store, llm, question: str) -> dict:
+def ask_question(vector_store: FAISS, llm: Callable, question: str) -> dict[str, Any]:
     docs = vector_store.similarity_search(question,k=3)
 
     context = "\n\n".join([doc.page_content for doc in docs])
@@ -76,7 +64,7 @@ def ask_question(vector_store, llm, question: str) -> dict:
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 2: Complete the interactive loop
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def main():
+def main() -> None:
     data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
 
     print("Loading Knowledge base")
