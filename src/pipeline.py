@@ -59,29 +59,18 @@ Answer:"""
 # TODO 1: Implement ask_question
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 def ask_question(vector_store, llm, question: str) -> dict:
-    """Retrieve relevant chunks and generate an answer.
+    docs = vector_store.similarity_search(question,k=3)
 
-    Steps:
-      1. Use vector_store.similarity_search(question, k=3) to get
-         the top 3 most relevant document chunks.
-      2. Combine the chunk text into a single context string.
-         (Hint: each chunk has a .page_content attribute)
-      3. Format the PROMPT_TEMPLATE with the context and question.
-      4. Pass the formatted prompt to llm(...) and extract the
-         generated text from the result.
+    context = "\n\n".join([doc.page_content for doc in docs])
 
-    Args:
-        vector_store: FAISS vector store from knowledge_base.py
-        llm: Callable from get_llm()
-        question: The user's question string
+    prompt = PROMPT_TEMPLATE.format(context=context, question=question)
 
-    Returns:
-        dict with two keys:
-            "answer"  -> str: the generated answer
-            "sources" -> list[str]: the chunk texts that were retrieved
-    """
-    # TODO: implement this (~6-8 lines)
-    raise NotImplementedError("TODO 1: Implement ask_question")
+    result = llm(prompt)
+
+    answer = result[0]["generated_text"]
+
+    sources = [doc.page_content for doc in docs]
+    return {"answer": answer, "sources": sources}
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
