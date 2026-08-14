@@ -77,22 +77,35 @@ def ask_question(vector_store, llm, question: str) -> dict:
 # TODO 2: Complete the interactive loop
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 def main():
-    """Interactive Q&A loop.
-
-    Steps:
-      1. Build the knowledge base using build_knowledge_base()
-         with the data/ directory path.
-      2. Load the LLM using get_llm().
-      3. Start a loop that:
-         - Prompts the user for a question with input()
-         - Exits if they type "quit"
-         - Calls ask_question() with their input
-         - Prints the retrieved sources and the answer
-    """
     data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
 
-    # TODO: implement this (~10-12 lines)
-    raise NotImplementedError("TODO 2: Complete the interactive loop")
+    print("Loading Knowledge base")
+    vector_store = build_knowledge_base(data_dir)
+
+    print("Loading model")
+    llm = get_llm()
+    print("Ready.\n")
+
+    while True:
+        try:
+            question = input("Q: ").strip()
+        except KeyboardInterrupt:
+            print("\nbye")
+            break
+
+        if not question:
+            continue
+
+        if question == "quit":
+            break
+
+        result = ask_question(vector_store, llm, question)
+
+        print("\nSources:")
+        for i, source in enumerate(result["sources"],1):
+            print(f" {i}. {source[:100]}...")
+
+        print(f"\nA: {result['answer']}\n")
 
 
 if __name__ == "__main__":
