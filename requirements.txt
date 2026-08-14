@@ -6,4 +6,6 @@ faiss-cpu>=1.7.4
 sentence-transformers>=2.2.0
 transformers>=4.30.0
 torch>=2.0.0
+# Optional CLI presentation layer: panels, status feedback, and readable source views.
+rich>=13.7.0
 pytest>=7.0.0
