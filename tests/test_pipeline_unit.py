@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import pytest
 
+from src import retrieval
 from src.pipeline import PROMPT_TEMPLATE, ask_question, parse_args, validate_data_dir
 
 
@@ -67,14 +68,19 @@ class TestRetrievalWiring:
         ask_question(store, FakeLLM(), "How much is Growth?")
         assert store.last_query == "How much is Growth?"
 
-    def test_retrieves_three_chunks_by_default(self, store: FakeVectorStore) -> None:
+    def test_returns_three_passages_by_default(self, store: FakeVectorStore) -> None:
         result = ask_question(store, FakeLLM(), "anything")
-        assert store.last_k == 3
         assert len(result["sources"]) == 3
+
+    def test_searches_wider_than_k_so_it_has_candidates_to_filter(
+        self, store: FakeVectorStore
+    ) -> None:
+        ask_question(store, FakeLLM(), "anything")
+        assert store.last_k == 3 * retrieval.OVERFETCH
 
     def test_k_is_configurable(self, store: FakeVectorStore) -> None:
         result = ask_question(store, FakeLLM(), "anything", k=1)
-        assert store.last_k == 1
+        assert store.last_k == 1 * retrieval.OVERFETCH
         assert len(result["sources"]) == 1
 
     def test_sources_are_the_raw_chunk_text(self, store: FakeVectorStore) -> None:

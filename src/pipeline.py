@@ -23,11 +23,14 @@ from typing import Any, Callable
 
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 
-from src import ui
+from src import retrieval, ui
 from src.knowledge_base import build_knowledge_base
 
 LLM = Callable[[str], list[dict[str, str]]]
 DEFAULT_DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
+
+# Stands in for the context when nothing in the corpus is relevant.
+NO_CONTEXT = "(no relevant documents were found)"
 
 
 # ──────────────────────────────────────────────
@@ -72,26 +75,32 @@ Answer:"""
 # TODO 1: Implement ask_question
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 def ask_question(vector_store: Any, llm: LLM, question: str, k: int = 3) -> dict[str, Any]:
-    """Retrieve relevant chunks and generate an answer.
+    """Retrieve relevant passages and generate an answer.
+
+    Retrieval is not a plain top-k search. `retrieval.retrieve` searches
+    wider, drops passages that are not competitive with the best match,
+    expands each surviving chunk back to its full paragraph, and trims the
+    result to fit the model's 512-token window. See src/retrieval.py.
 
     Args:
         vector_store: FAISS vector store from knowledge_base.py
         llm: Callable from get_llm()
         question: The user's question string
-        k: How many chunks to retrieve
+        k: How many passages to put in the context
 
     Returns:
         dict with:
             "answer"       -> str: the generated answer
-            "sources"      -> list[str]: the chunk texts that were retrieved
-            "source_files" -> list[str]: the file each chunk came from
+            "sources"      -> list[str]: the passages used as context
+            "source_files" -> list[str]: the file each passage came from
     """
-    docs = vector_store.similarity_search(question, k=k)
-    sources = [doc.page_content for doc in docs]
-    source_files = [
-        os.path.basename(getattr(doc, "metadata", {}).get("source", "")) for doc in docs
-    ]
-    context = "\n\n".join(sources)
+    passages = retrieval.retrieve(vector_store, question, k)
+    sources = [passage.text for passage in passages]
+    source_files = [passage.source for passage in passages]
+
+    # An empty context is what makes the template's "I don't have enough
+    # information" branch reachable: nothing in the corpus was close enough.
+    context = "\n\n".join(sources) if sources else NO_CONTEXT
 
     prompt = PROMPT_TEMPLATE.format(context=context, question=question)
     result = llm(prompt)

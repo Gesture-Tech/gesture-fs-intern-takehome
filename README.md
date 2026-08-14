@@ -176,19 +176,166 @@ langchain-intern-assignment/
 ### Running it
 
 ```bash
-python -m src.pipeline                          # interactive session
+python -m src.pipeline                           # interactive session
 python -m src.pipeline -q "How much is Growth?"  # single question, then exit
-python -m src.pipeline -k 5                     # retrieve 5 chunks instead of 3
-python -m src.pipeline --data-dir ./data        # point at a different corpus
+python -m src.pipeline -k 5                      # retrieve 5 passages instead of 3
+python -m src.pipeline --data-dir ./data         # point at a different corpus
 ```
 
 ### Layout
 
-`knowledge_base.py` is untouched, as required. The work is split in two:
+`knowledge_base.py` is untouched, as required. The work is split in three:
 
-- `pipeline.py` - retrieval + generation + CLI wiring
+- `pipeline.py` - prompt assembly, generation, CLI wiring
+- `retrieval.py` - post-retrieval processing (see below)
 - `ui.py` - all terminal rendering, kept out of the pipeline so the RAG
   logic stays readable
+
+### What plain top-k retrieval gets wrong here
+
+Four problems, all measured against this corpus rather than assumed.
+
+**1. A quarter of the chunks are fragments.** `chunk_size=500` splits any
+section longer than that on a single newline, which strands the heading
+from its body. Nine of the thirty-eight chunks are fragments:
+
+```
+[14] pricing.txt    31c  'GROWTH PACKAGE — $5,500/month'
+[16] pricing.txt    36c  'ENTERPRISE PACKAGE — $12,000/month'
+[28] services.txt   23c  'SOCIAL MEDIA MANAGEMENT'
+[33] services.txt  109c  'positions but we do guarantee...'
+```
+
+They retrieve *well* - a heading embeds close to a question about it - and
+then occupy a context slot carrying no answer. Asking what the Growth
+package includes filled two of three slots with bare headings, so the
+question was unanswerable from the context it was given. Only the Starter
+package survives chunking intact, which is the one package the provided
+tests happen to assert on.
+
+**2. The corpus holds two unrelated companies.** Three documents belong to
+the marketing agency; `company_handbook.txt` and `product_faq.txt` belong
+to "Acme Corp" and cover HR policy and a SaaS product. The overlap is
+semantic, not incidental - "Enterprise", "dedicated account manager" and
+"priority support" all appear on both sides with different numbers. A
+question about cancelling a contract pulled in the PTO policy.
+
+**3. The prompt's guardrail could never fire.** The template says to answer
+"I don't have enough information" when the context lacks the answer, but
+`similarity_search` returns k chunks regardless of relevance, so the
+context was never empty.
+
+**4. Latent prompt truncation.** `get_llm` truncates at 512 tokens and the
+template puts the question *after* the context, so a large enough context
+silently drops the question and the model answers something it never saw.
+Safe at k=3 today (191-274 tokens), unsafe as soon as `--top-k` is raised.
+
+### What `retrieval.py` does about it
+
+```
+search wide (k*4) -> gate -> expand -> dedupe -> budget -> take k
+```
+
+- **gate** drops hits that are not competitive with the best match, and
+  drops everything when even the best match is too far away. That is what
+  makes problem 3's guardrail reachable.
+- **expand** re-reads the source document and returns the paragraph the
+  chunk was cut from - retrieve on the small chunk where the embedding is
+  sharp, hand the model the whole paragraph. This is what fixes problem 1.
+- **dedupe** collapses passages that expanded to the same paragraph, or
+  that are contained in one already kept, freeing context slots.
+- **budget** caps context characters so the prompt stays inside the token
+  window regardless of k.
+
+**Thresholds are calibrated, not guessed.** FAISS returns L2 distance here
+(lower is better). Across 23 sampled queries:
+
+| set | n | best-distance range |
+| --- | --- | --- |
+| in-corpus (must return sources) | 15 | 0.435 - 1.199 |
+| out-of-corpus (should return none) | 8 | 1.654 - 1.894 |
+
+The two sets do not overlap, so the absolute floor is the midpoint of the
+gap, 1.43.
+
+The relative ratio was then swept over 30 queries, trading result sets that
+mix the two companies against queries whose answering paragraph gets cut:
+
+| ratio | mixed result sets | lost answer paragraphs |
+| --- | --- | --- |
+| 1.15 | 0 | 2 |
+| **1.20** | **1** | **1** |
+| 1.60 | 5 | 1 |
+
+One query ("Is there a setup fee?") misses its paragraph at every ratio, so
+that miss is a ranking limit rather than something the gate introduces.
+1.20 is the knee: it removes four of the five mixed sets for free.
+
+Measured effect on the real corpus:
+
+| question | before | after |
+| --- | --- | --- |
+| what is included in Growth | 2 of 3 passages are fragments | 1 full paragraph |
+| what is included in Enterprise | 1 fragment + 1 Acme passage | 1 agency paragraph |
+| can I cancel early | 1 fragment + PTO policy | 1 exact paragraph |
+| what is the capital of France | 3 fragments returned | nothing; guardrail fires |
+
+Returning one strong passage instead of three weak ones is the intended
+outcome, not a regression: the single passage contains the answer, the
+three did not.
+
+### A cross-encoder reranker was tried and rejected
+
+Distance gating left two defects: "What is your response time for support?"
+still mixed the agency's 2-hour SLA with Acme's 4-hour one, and "Is there a
+setup fee?" never retrieved the paragraph containing "Setup fee is $500".
+
+Both have the same root cause - the vector store embeds question and passage
+separately, so it cannot separate passages that merely share vocabulary - and
+the textbook fix is a cross-encoder that reads the pair together and reranks
+what the vector store found. `sentence-transformers` is already a dependency,
+so `cross-encoder/ms-marco-MiniLM-L-6-v2` cost nothing but an 80MB download.
+
+On the 36 questions the thresholds had been calibrated on, it looked
+excellent: both defects fixed, and a relevance floor sitting in a gap
+twenty times wider than the vector store's.
+
+It did not survive contact with questions it had *not* been tuned on.
+Re-run over 33 cases including terse keyword queries, typos, multi-part
+questions and conversational phrasing:
+
+| configuration | correct domain (of 33) | answer found (of 15) |
+| --- | --- | --- |
+| **distance gate alone** | **29** | **13** |
+| cross-encoder gating | 25 | 13 |
+| distance gate + cross-encoder ordering | 29 | 13 |
+
+The cross-encoder *gate* is worse, because a model trained on search queries
+scores conversational phrasing low: "I'm a small startup, what would you
+recommend?" and "what happens if I'm unhappy with the work" both returned
+nothing at all. Recalibrating did not help - once conversational questions
+are in the sample, answerable and unanswerable scores overlap (worst
+answerable -10.24, best unanswerable -9.30), so no floor separates them. The
+"twenty times wider gap" was an artefact of a sample containing only
+well-formed factual questions.
+
+Using the cross-encoder for *ordering* only ties the distance gate exactly,
+which means an 80MB model and ~90ms per question buy nothing measurable.
+
+So it was removed. The lesson is in the sampling, not the model: a threshold
+validated only on the queries it was fitted to tells you nothing.
+
+Verification sweep over 30 in-corpus and 6 out-of-corpus questions:
+
+```
+expansion correctness   38/38 chunks expand to a paragraph containing them,
+                        0 ambiguous matches
+legitimate questions    30/30 still return sources (none gated to nothing)
+nonsense questions      6/6 return nothing, guardrail fires
+token budget            max 376 tokens across k=1..10 (limit 512)
+odd inputs              empty, whitespace, 300-word, unicode, punctuation:
+                        no crashes
+```
 
 `ui.py` uses plain ANSI escapes with no extra dependencies, and degrades
 on its own: colour is dropped when output is piped or `NO_COLOR` is set,
@@ -208,27 +355,32 @@ plain text.
   failed generation (which reports and keeps the session alive). Exit
   codes are `1` for a startup failure and `2` for bad arguments.
 - Type hints throughout.
-- `tests/test_pipeline_unit.py` adds 18 fast tests using stand-in objects
-  for the vector store and LLM, so they run in milliseconds and can
-  assert what the integration tests cannot: that the prompt really
-  contains the retrieved chunks, that `k` is threaded through, that
-  non-retrieved chunks stay out of the prompt, and how the edge cases
-  behave. The provided `test_pipeline.py` is unmodified.
+- 46 added tests using stand-in objects for the vector store and LLM, so
+  they run in milliseconds and assert what the integration tests cannot:
+  that the prompt really contains the retrieved passages, that a stranded
+  heading expands back into its paragraph, that expansion survives the
+  encoding mojibake, that noise behind a strong match is dropped, and that
+  an irrelevant corpus yields no sources at all. The provided
+  `test_pipeline.py` is unmodified.
 
 ```bash
-pytest tests/ -v                        # everything (28 tests)
-pytest tests/test_pipeline_unit.py -v   # fast tests only, no model download
+pytest tests/ -v                    # everything (56 tests)
+pytest tests/ -v --ignore=tests/test_pipeline.py   # fast only, no model download
 ```
 
 ### Known quirk
 
 `TextLoader` in the pre-built `knowledge_base.py` opens files without an
-explicit encoding, so on a Windows console it decodes the UTF-8 dashes in
-`data/*.txt` using cp1252 and they render as mojibake. Fixing it properly
-means passing `encoding="utf-8"` in `knowledge_base.py`, which the brief
-says not to modify, so it is left alone. It does not affect retrieval or
-answers, and does not occur on macOS or Linux. Running with
-`python -X utf8 -m src.pipeline` sidesteps it.
+explicit encoding, so on Windows it decodes the UTF-8 dashes in
+`data/*.txt` as cp1252 and chunk text carries mojibake (`—` arrives as
+`â€"`). The brief says not to modify that file, so the decoding itself is
+left alone.
+
+In practice it no longer shows: `expand()` re-reads the source document as
+UTF-8, so any passage that expands comes back clean. Matching a mojibake
+chunk against its clean paragraph works because the comparison reduces
+both to ASCII alphanumerics, and mojibake only ever produces non-ASCII
+characters. A passage that fails to expand still shows the mojibake.
 
 ---
 
