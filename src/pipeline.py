@@ -65,34 +65,53 @@ def ask_question(vector_store: FAISS, llm: Callable, question: str) -> dict[str,
 # TODO 2: Complete the interactive loop
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 def main() -> None:
+    import sys
+    
     data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
-
-    print("Loading Knowledge base")
+    
+    print("Loading knowledge base...")
     vector_store = build_knowledge_base(data_dir)
-
-    print("Loading model")
+    
+    print("Loading model...")
     llm = get_llm()
     print("Ready.\n")
-
+    
+    # Check for --query argument
+    if len(sys.argv) > 1 and sys.argv[1] == "--query":
+        if len(sys.argv) < 3:
+            print("Usage: python3 -m src.pipeline --query 'your question'")
+            return
+        
+        question = " ".join(sys.argv[2:])
+        result = ask_question(vector_store, llm, question)
+        
+        print("\nSources:")
+        for i, source in enumerate(result["sources"], 1):
+            print(f"  {i}. {source[:100]}...")
+        
+        print(f"\nA: {result['answer']}\n")
+        return
+    
+    # Interactive mode
     while True:
         try:
             question = input("Q: ").strip()
         except KeyboardInterrupt:
             print("\nbye")
             break
-
+        
         if not question:
             continue
-
+        
         if question == "quit":
             break
-
+        
         result = ask_question(vector_store, llm, question)
-
+        
         print("\nSources:")
-        for i, source in enumerate(result["sources"],1):
-            print(f" {i}. {source[:100]}...")
-
+        for i, source in enumerate(result["sources"], 1):
+            print(f"  {i}. {source[:100]}...")
+        
         print(f"\nA: {result['answer']}\n")
 
 
