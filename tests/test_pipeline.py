@@ -95,3 +95,38 @@ class TestAnswerGeneration:
         assert "2,500" in answer or "2500" in answer or "starter" in answer, (
             "Answer should address the pricing question"
         )
+
+
+# ────────────────────────────────
+# Error handling (bonus)
+# ────────────────────────────────
+class TestErrorHandling:
+    def test_empty_question_raises(self, vector_store, llm):
+        with pytest.raises(ValueError):
+            ask_question(vector_store, llm, "")
+
+    def test_whitespace_only_question_raises(self, vector_store, llm):
+        with pytest.raises(ValueError):
+            ask_question(vector_store, llm, "   ")
+
+
+class TestNoiseDocumentRobustness:
+    def test_pricing_question_ignores_unrelated_docs(self, vector_store, llm):
+        result = ask_question(vector_store, llm, "How much does the Growth package cost?")
+        sources_text = " ".join(result["sources"]).lower()
+        assert "acmecloud" not in sources_text, (
+            "A pricing question should not retrieve the unrelated product FAQ doc"
+        )
+        assert "remote work policy" not in sources_text, (
+            "A pricing question should not retrieve the unrelated HR handbook"
+        )
+
+    def test_services_question_ignores_unrelated_docs(self, vector_store, llm):
+        result = ask_question(vector_store, llm, "Do you offer SEO services?")
+        sources_text = " ".join(result["sources"]).lower()
+        assert "acmecloud" not in sources_text, (
+            "A services question should not retrieve the unrelated product FAQ doc"
+        )
+        assert "remote work policy" not in sources_text, (
+            "A services question should not retrieve the unrelated HR handbook"
+        )
