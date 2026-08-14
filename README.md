@@ -171,4 +171,65 @@ langchain-intern-assignment/
 
 ---
 
+## 🛠 Implementation Notes
+
+### Running it
+
+```bash
+python -m src.pipeline                          # interactive session
+python -m src.pipeline -q "How much is Growth?"  # single question, then exit
+python -m src.pipeline -k 5                     # retrieve 5 chunks instead of 3
+python -m src.pipeline --data-dir ./data        # point at a different corpus
+```
+
+### Layout
+
+`knowledge_base.py` is untouched, as required. The work is split in two:
+
+- `pipeline.py` - retrieval + generation + CLI wiring
+- `ui.py` - all terminal rendering, kept out of the pipeline so the RAG
+  logic stays readable
+
+`ui.py` uses plain ANSI escapes with no extra dependencies, and degrades
+on its own: colour is dropped when output is piped or `NO_COLOR` is set,
+box glyphs fall back to ASCII when the console encoding cannot render
+them, and the spinner becomes a static line when the terminal cannot
+animate. So `python -m src.pipeline -q "..." > out.txt` produces clean
+plain text.
+
+### Beyond the two TODOs
+
+- `ask_question()` also returns `source_files`, so each retrieved chunk
+  is attributed to the document it came from. The `sources` key keeps its
+  original `list[str]` shape.
+- `-k/--top-k` makes the retrieval depth configurable (defaults to 3).
+- Errors are handled where they are likely: missing data directory, a
+  directory with no `.txt` files, empty input, `Ctrl+C` / `Ctrl+D`, and a
+  failed generation (which reports and keeps the session alive). Exit
+  codes are `1` for a startup failure and `2` for bad arguments.
+- Type hints throughout.
+- `tests/test_pipeline_unit.py` adds 18 fast tests using stand-in objects
+  for the vector store and LLM, so they run in milliseconds and can
+  assert what the integration tests cannot: that the prompt really
+  contains the retrieved chunks, that `k` is threaded through, that
+  non-retrieved chunks stay out of the prompt, and how the edge cases
+  behave. The provided `test_pipeline.py` is unmodified.
+
+```bash
+pytest tests/ -v                        # everything (28 tests)
+pytest tests/test_pipeline_unit.py -v   # fast tests only, no model download
+```
+
+### Known quirk
+
+`TextLoader` in the pre-built `knowledge_base.py` opens files without an
+explicit encoding, so on a Windows console it decodes the UTF-8 dashes in
+`data/*.txt` using cp1252 and they render as mojibake. Fixing it properly
+means passing `encoding="utf-8"` in `knowledge_base.py`, which the brief
+says not to modify, so it is left alone. It does not affect retrieval or
+answers, and does not occur on macOS or Linux. Running with
+`python -X utf8 -m src.pipeline` sidesteps it.
+
+---
+
 Good luck! 🚀
