@@ -12,7 +12,11 @@ Useful docs:
   - HuggingFace pipelines: https://python.langchain.com/docs/integrations/llms/huggingface_pipelines/
 """
 
+import argparse
 import os
+import sys
+from typing import Any, Callable, Dict, List
+
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 from src.knowledge_base import build_knowledge_base
 
@@ -55,20 +59,15 @@ Client question: {question}
 Answer:"""
 
 
+NO_ANSWER = "I don't have enough information to answer that."
+TOP_K = 3
+
+
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 1: Implement ask_question
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def ask_question(vector_store, llm, question: str) -> dict:
+def ask_question(vector_store, llm: Callable[[str], List[Dict[str, str]]], question: str) -> dict:
     """Retrieve relevant chunks and generate an answer.
-
-    Steps:
-      1. Use vector_store.similarity_search(question, k=3) to get
-         the top 3 most relevant document chunks.
-      2. Combine the chunk text into a single context string.
-         (Hint: each chunk has a .page_content attribute)
-      3. Format the PROMPT_TEMPLATE with the context and question.
-      4. Pass the formatted prompt to llm(...) and extract the
-         generated text from the result.
 
     Args:
         vector_store: FAISS vector store from knowledge_base.py
@@ -79,32 +78,97 @@ def ask_question(vector_store, llm, question: str) -> dict:
         dict with two keys:
             "answer"  -> str: the generated answer
             "sources" -> list[str]: the chunk texts that were retrieved
+
+    Raises:
+        ValueError: If question is empty or whitespace only.
     """
-    # TODO: implement this (~6-8 lines)
-    raise NotImplementedError("TODO 1: Implement ask_question")
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("Question must be a non-empty string.")
+    question = question.strip()
+
+    docs = vector_store.similarity_search(question, k=TOP_K)
+    if not docs:
+        return {"answer": NO_ANSWER, "sources": []}
+
+    sources: List[str] = [doc.page_content for doc in docs]
+    context = "\n\n".join(sources)
+
+    prompt = PROMPT_TEMPLATE.format(context=context, question=question)
+    result = llm(prompt)
+    answer = result[0]["generated_text"].strip()
+
+    return {"answer": answer or NO_ANSWER, "sources": sources}
+
+
+def _preview(text: str, width: int = 100) -> str:
+    """Collapse whitespace and truncate a chunk so sources stay readable."""
+    flat = " ".join(text.split())
+    return flat if len(flat) <= width else flat[: width - 3] + "..."
+
+
+def print_response(response: Dict[str, Any]) -> None:
+    """Print retrieved sources followed by the generated answer."""
+    print("\n Sources:")
+    if not response["sources"]:
+        print("  (none)")
+    for i, source in enumerate(response["sources"], start=1):
+        print(f"  {i}. {_preview(source)}")
+    print(f"\n Answer: {response['answer']}\n")
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 2: Complete the interactive loop
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def main():
-    """Interactive Q&A loop.
-
-    Steps:
-      1. Build the knowledge base using build_knowledge_base()
-         with the data/ directory path.
-      2. Load the LLM using get_llm().
-      3. Start a loop that:
-         - Prompts the user for a question with input()
-         - Exits if they type "quit"
-         - Calls ask_question() with their input
-         - Prints the retrieved sources and the answer
-    """
+def main() -> int:
+    """Interactive Q&A loop over the agency knowledge base."""
     data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
 
-    # TODO: implement this (~10-12 lines)
-    raise NotImplementedError("TODO 2: Complete the interactive loop")
+    parser = argparse.ArgumentParser(
+        description="Ask questions about the agency's services, pricing, and process."
+    )
+    parser.add_argument(
+        "--query",
+        help="Answer a single question and exit instead of starting the REPL.",
+    )
+    args = parser.parse_args()
+
+    print("Building knowledge base and loading model (first run downloads ~1.2GB)...")
+    try:
+        vector_store = build_knowledge_base(data_dir)
+        llm = get_llm()
+    except FileNotFoundError as exc:
+        print(f"Could not load the agency documents: {exc}", file=sys.stderr)
+        return 1
+
+    if args.query:
+        try:
+            print_response(ask_question(vector_store, llm, args.query))
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    print("Ready. Ask a question, or type 'quit' to exit.\n")
+    while True:
+        try:
+            question = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nGoodbye!")
+            return 0
+
+        if question.lower() in {"quit", "exit", "q"}:
+            print("Goodbye!")
+            return 0
+
+        if not question:
+            print("Please enter a question.")
+            continue
+
+        try:
+            print_response(ask_question(vector_store, llm, question))
+        except Exception as exc:  # one bad turn shouldn't kill the session
+            print(f"Something went wrong: {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
