@@ -12,9 +12,21 @@ Useful docs:
   - HuggingFace pipelines: https://python.langchain.com/docs/integrations/llms/huggingface_pipelines/
 """
 
+import argparse
+import glob
 import os
+import sys
+from typing import Any, Callable
+
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 from src.knowledge_base import build_knowledge_base
+
+# A local LLM: takes a prompt, returns [{"generated_text": ...}].
+LLM = Callable[[str], list[dict[str, str]]]
+
+DEFAULT_DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
+TOP_K = 3
+NO_ANSWER = "I don't have enough information to answer that."
 
 
 # ──────────────────────────────────────────────
@@ -58,53 +70,138 @@ Answer:"""
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 1: Implement ask_question
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def ask_question(vector_store, llm, question: str) -> dict:
+def ask_question(vector_store, llm: LLM, question: str, k: int = TOP_K) -> dict[str, Any]:
     """Retrieve relevant chunks and generate an answer.
-
-    Steps:
-      1. Use vector_store.similarity_search(question, k=3) to get
-         the top 3 most relevant document chunks.
-      2. Combine the chunk text into a single context string.
-         (Hint: each chunk has a .page_content attribute)
-      3. Format the PROMPT_TEMPLATE with the context and question.
-      4. Pass the formatted prompt to llm(...) and extract the
-         generated text from the result.
 
     Args:
         vector_store: FAISS vector store from knowledge_base.py
         llm: Callable from get_llm()
         question: The user's question string
+        k: How many chunks to retrieve
 
     Returns:
         dict with two keys:
             "answer"  -> str: the generated answer
             "sources" -> list[str]: the chunk texts that were retrieved
+
+    Raises:
+        ValueError: if the question is empty or only whitespace
     """
-    # TODO: implement this (~6-8 lines)
-    raise NotImplementedError("TODO 1: Implement ask_question")
+    question = question.strip()
+    if not question:
+        raise ValueError("Question must not be empty.")
+
+    docs = vector_store.similarity_search(question, k=k)
+    sources = [doc.page_content for doc in docs]
+    if not sources:
+        # Nothing retrieved: don't let the LLM invent an answer from thin air.
+        return {"answer": NO_ANSWER, "sources": []}
+
+    prompt = PROMPT_TEMPLATE.format(context="\n\n".join(sources), question=question)
+    answer = llm(prompt)[0]["generated_text"].strip()
+
+    return {"answer": answer or NO_ANSWER, "sources": sources}
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 2: Complete the interactive loop
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def main():
-    """Interactive Q&A loop.
+EXIT_COMMANDS = {"quit", "exit", "q"}
 
-    Steps:
-      1. Build the knowledge base using build_knowledge_base()
-         with the data/ directory path.
-      2. Load the LLM using get_llm().
-      3. Start a loop that:
-         - Prompts the user for a question with input()
-         - Exits if they type "quit"
-         - Calls ask_question() with their input
-         - Prints the retrieved sources and the answer
-    """
-    data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
 
-    # TODO: implement this (~10-12 lines)
-    raise NotImplementedError("TODO 2: Complete the interactive loop")
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Ask questions about the agency's services, pricing, and process."
+    )
+    parser.add_argument(
+        "--query",
+        help="Ask a single question, print the answer, and exit (non-interactive).",
+    )
+    parser.add_argument(
+        "--data-dir",
+        default=DEFAULT_DATA_DIR,
+        help="Directory of .txt documents to build the knowledge base from.",
+    )
+    parser.add_argument(
+        "-k",
+        type=int,
+        default=TOP_K,
+        help=f"Number of chunks to retrieve per question (default: {TOP_K}).",
+    )
+    return parser.parse_args(argv)
+
+
+def _load_documents(data_dir: str):
+    """Build the knowledge base, failing loudly if there's nothing to load."""
+    if not os.path.isdir(data_dir):
+        raise FileNotFoundError(f"Data directory not found: {data_dir}")
+    if not glob.glob(os.path.join(data_dir, "**", "*.txt"), recursive=True):
+        raise FileNotFoundError(f"No .txt documents found in: {data_dir}")
+    return build_knowledge_base(data_dir)
+
+
+def format_result(result: dict[str, Any], preview_chars: int = 200) -> str:
+    """Render an ask_question() result the way the CLI displays it."""
+    lines = ["📄 Sources:"]
+    for i, source in enumerate(result["sources"], start=1):
+        preview = " ".join(source.split())
+        if len(preview) > preview_chars:
+            preview = preview[:preview_chars].rstrip() + "..."
+        lines.append(f"  {i}. {preview}")
+    lines.append("")
+    lines.append(f"💬 Answer: {result['answer']}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Interactive Q&A loop (or single-shot with --query)."""
+    args = _parse_args(argv)
+
+    # Windows consoles often default to cp1252, which can't encode the emoji.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError, ValueError):
+        pass
+
+    try:
+        vector_store = _load_documents(args.data_dir)
+        llm = get_llm()
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}")
+        return 1
+
+    if args.query:
+        try:
+            print(format_result(ask_question(vector_store, llm, args.query, k=args.k)))
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            return 1
+        return 0
+
+    print("Ask about our services, pricing, or process. Type 'quit' to exit.")
+    while True:
+        try:
+            question = input("\n> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nGoodbye!")
+            return 0
+
+        if question.lower() in EXIT_COMMANDS:
+            print("Goodbye!")
+            return 0
+        if not question:
+            print("Please type a question, or 'quit' to exit.")
+            continue
+
+        try:
+            result = ask_question(vector_store, llm, question, k=args.k)
+        except Exception as exc:  # keep the session alive on a bad question
+            print(f"Sorry, something went wrong: {exc}")
+            continue
+
+        print()
+        print(format_result(result))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
