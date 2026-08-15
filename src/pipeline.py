@@ -1,20 +1,44 @@
 """
-Document Q&A Pipeline — YOUR WORK GOES HERE.
+Document Q&A Pipeline.
 
-The knowledge base (loading, chunking, vector store) is already built
-for you in knowledge_base.py. Your job is to:
+Answers client questions about the agency by retrieving the most relevant
+chunks from the knowledge base built in knowledge_base.py and passing them
+to a local LLM as grounding context.
 
-  1. Retrieve relevant chunks and generate an answer
-  2. Wire it up into an interactive CLI
+Run from the repo root:
 
-Useful docs:
-  - Vector store search: https://python.langchain.com/docs/how_to/vectorstores/
-  - HuggingFace pipelines: https://python.langchain.com/docs/integrations/llms/huggingface_pipelines/
+    python -m src.pipeline                      # interactive session
+    python -m src.pipeline --query "..."        # single question, then exit
 """
 
+import argparse
 import os
+import sys
+from typing import Any, Callable, TypedDict
+
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 from src.knowledge_base import build_knowledge_base
+
+
+# A local LLM, as returned by get_llm(): prompt in, HuggingFace-style result out.
+LLM = Callable[[str], list[dict[str, str]]]
+
+
+class QAResult(TypedDict):
+    """The answer to one question, plus the chunks it was grounded in."""
+
+    answer: str
+    sources: list[str]
+
+
+# How many chunks to retrieve as context for each question.
+TOP_K = 3
+
+# Chunks run ~500 characters; printing three in full buries the answer.
+SOURCE_PREVIEW_CHARS = 200
+
+# What the user can type to leave the interactive loop.
+EXIT_COMMANDS = frozenset({"quit", "exit"})
 
 
 # ──────────────────────────────────────────────
@@ -55,20 +79,8 @@ Client question: {question}
 Answer:"""
 
 
-# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# TODO 1: Implement ask_question
-# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def ask_question(vector_store, llm, question: str) -> dict:
-    """Retrieve relevant chunks and generate an answer.
-
-    Steps:
-      1. Use vector_store.similarity_search(question, k=3) to get
-         the top 3 most relevant document chunks.
-      2. Combine the chunk text into a single context string.
-         (Hint: each chunk has a .page_content attribute)
-      3. Format the PROMPT_TEMPLATE with the context and question.
-      4. Pass the formatted prompt to llm(...) and extract the
-         generated text from the result.
+def ask_question(vector_store: Any, llm: LLM, question: str) -> QAResult:
+    """Retrieve relevant chunks and generate an answer grounded in them.
 
     Args:
         vector_store: FAISS vector store from knowledge_base.py
@@ -79,31 +91,96 @@ def ask_question(vector_store, llm, question: str) -> dict:
         dict with two keys:
             "answer"  -> str: the generated answer
             "sources" -> list[str]: the chunk texts that were retrieved
+
+    Raises:
+        ValueError: If the question is empty or only whitespace.
     """
-    # TODO: implement this (~6-8 lines)
-    raise NotImplementedError("TODO 1: Implement ask_question")
+    question = question.strip()
+    if not question:
+        raise ValueError("Question must not be empty.")
+
+    docs = vector_store.similarity_search(question, k=TOP_K)
+    sources = [doc.page_content for doc in docs]
+
+    prompt = PROMPT_TEMPLATE.format(context="\n\n".join(sources), question=question)
+    answer = llm(prompt)[0]["generated_text"].strip()
+
+    return {"answer": answer, "sources": sources}
 
 
-# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# TODO 2: Complete the interactive loop
-# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def main():
-    """Interactive Q&A loop.
+def print_result(result: QAResult) -> None:
+    """Print the retrieved sources and the answer."""
+    print("\n📄 Sources:")
+    for number, source in enumerate(result["sources"], start=1):
+        preview = " ".join(source.split())  # chunks contain newlines
+        if len(preview) > SOURCE_PREVIEW_CHARS:
+            preview = preview[:SOURCE_PREVIEW_CHARS].rstrip() + "..."
+        print(f"  {number}. {preview}")
 
-    Steps:
-      1. Build the knowledge base using build_knowledge_base()
-         with the data/ directory path.
-      2. Load the LLM using get_llm().
-      3. Start a loop that:
-         - Prompts the user for a question with input()
-         - Exits if they type "quit"
-         - Calls ask_question() with their input
-         - Prints the retrieved sources and the answer
-    """
+    print(f"\n💬 Answer: {result['answer']}\n")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse command line arguments."""
+    parser = argparse.ArgumentParser(
+        prog="python -m src.pipeline",
+        description=(
+            "Ask questions about the agency's services, pricing, and process."
+        ),
+        epilog="With no arguments, starts an interactive session.",
+    )
+    parser.add_argument(
+        "-q",
+        "--query",
+        help="Answer a single question and exit, instead of starting the loop.",
+    )
+    return parser.parse_args(argv)
+
+
+def main() -> None:
+    """Answer a single --query, or run an interactive Q&A loop."""
+    args = parse_args()
     data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
 
-    # TODO: implement this (~10-12 lines)
-    raise NotImplementedError("TODO 2: Complete the interactive loop")
+    if not os.path.isdir(data_dir):
+        sys.exit(f"Error: no data directory at {os.path.abspath(data_dir)}")
+
+    try:
+        vector_store = build_knowledge_base(data_dir)
+    except Exception as exc:
+        sys.exit(f"Error: could not build the knowledge base: {exc}")
+
+    print("Loading the language model (first run downloads ~1GB)...")
+    llm = get_llm()
+
+    if args.query is not None:
+        try:
+            print_result(ask_question(vector_store, llm, args.query))
+        except ValueError as exc:
+            sys.exit(f"Error: {exc}")
+        return
+
+    print('\nAsk me anything about the agency. Type "quit" to exit.')
+    while True:
+        try:
+            question = input("\n> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nGoodbye!")
+            return
+
+        if not question:
+            continue
+        if question.lower() in EXIT_COMMANDS:
+            print("Goodbye!")
+            return
+
+        try:
+            print_result(ask_question(vector_store, llm, question))
+        except KeyboardInterrupt:
+            print("\n(cancelled)")
+        except Exception as exc:
+            # One bad question shouldn't end the session.
+            print(f"\nSorry, I couldn't answer that: {exc}")
 
 
 if __name__ == "__main__":
