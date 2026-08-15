@@ -12,6 +12,7 @@ Useful docs:
   - HuggingFace pipelines: https://python.langchain.com/docs/integrations/llms/huggingface_pipelines/
 """
 
+import argparse
 import os
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 from src.knowledge_base import build_knowledge_base
@@ -61,15 +62,6 @@ Answer:"""
 def ask_question(vector_store, llm, question: str) -> dict:
     """Retrieve relevant chunks and generate an answer.
 
-    Steps:
-      1. Use vector_store.similarity_search(question, k=3) to get
-         the top 3 most relevant document chunks.
-      2. Combine the chunk text into a single context string.
-         (Hint: each chunk has a .page_content attribute)
-      3. Format the PROMPT_TEMPLATE with the context and question.
-      4. Pass the formatted prompt to llm(...) and extract the
-         generated text from the result.
-
     Args:
         vector_store: FAISS vector store from knowledge_base.py
         llm: Callable from get_llm()
@@ -80,30 +72,99 @@ def ask_question(vector_store, llm, question: str) -> dict:
             "answer"  -> str: the generated answer
             "sources" -> list[str]: the chunk texts that were retrieved
     """
-    # TODO: implement this (~6-8 lines)
-    raise NotImplementedError("TODO 1: Implement ask_question")
+    if not question or not question.strip():
+        return {
+            "answer": "Please ask a question — I didn't receive any text to work with.",
+            "sources": [],
+        }
+
+    # 1. Pull the top 3 chunks that are semantically closest to the question.
+    retrieved_docs = vector_store.similarity_search(question, k=3)
+    sources = [doc.page_content for doc in retrieved_docs]
+
+    # 2. Stitch the chunks together into one context block for the prompt.
+    context = "\n\n".join(sources)
+
+    # 3. Fill in the template with that context and the client's question.
+    prompt = PROMPT_TEMPLATE.format(context=context, question=question)
+
+    # 4. Run it through the local LLM and pull out the generated text.
+    result = llm(prompt)
+    answer = result[0]["generated_text"].strip()
+
+    return {"answer": answer, "sources": sources}
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 2: Complete the interactive loop
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def main():
-    """Interactive Q&A loop.
+def run_repl(vector_store, llm):
+    """Interactive question loop. Type 'quit' (or 'exit') to leave."""
+    print("Ask me anything about our services, pricing, or process.")
+    print("Type 'quit' to exit.\n")
 
-    Steps:
-      1. Build the knowledge base using build_knowledge_base()
-         with the data/ directory path.
-      2. Load the LLM using get_llm().
-      3. Start a loop that:
-         - Prompts the user for a question with input()
-         - Exits if they type "quit"
-         - Calls ask_question() with their input
-         - Prints the retrieved sources and the answer
+    while True:
+        try:
+            question = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nGoodbye!")
+            break
+
+        if question.lower() in ("quit", "exit"):
+            print("Goodbye!")
+            break
+
+        if not question:
+            continue
+
+        result = ask_question(vector_store, llm, question)
+
+        print("Sources:")
+        if result["sources"]:
+            for i, chunk in enumerate(result["sources"], start=1):
+                preview = chunk.strip().replace("\n", " ")
+                if len(preview) > 120:
+                    preview = preview[:120] + "..."
+                print(f"  {i}. {preview}")
+        else:
+            print("  (none found)")
+
+        print(f"Answer: {result['answer']}\n")
+
+
+def main():
+    """Build the knowledge base + LLM, then either answer a single
+    --query and exit, or drop into the interactive loop.
     """
+    parser = argparse.ArgumentParser(description="Marketing agency Q&A chatbot")
+    parser.add_argument(
+        "--query",
+        type=str,
+        default=None,
+        help="Ask a single question and exit, instead of starting the interactive loop.",
+    )
+    args = parser.parse_args()
+
     data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
 
-    # TODO: implement this (~10-12 lines)
-    raise NotImplementedError("TODO 2: Complete the interactive loop")
+    if not os.path.isdir(data_dir):
+        raise FileNotFoundError(f"Could not find data directory at {data_dir}")
+
+    vector_store = build_knowledge_base(data_dir)
+    llm = get_llm()
+
+    if args.query:
+        result = ask_question(vector_store, llm, args.query)
+        print("Sources:")
+        for i, chunk in enumerate(result["sources"], start=1):
+            preview = chunk.strip().replace("\n", " ")
+            if len(preview) > 120:
+                preview = preview[:120] + "..."
+            print(f"  {i}. {preview}")
+        print(f"Answer: {result['answer']}")
+        return
+
+    run_repl(vector_store, llm)
 
 
 if __name__ == "__main__":
