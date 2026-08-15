@@ -12,9 +12,25 @@ Useful docs:
   - HuggingFace pipelines: https://python.langchain.com/docs/integrations/llms/huggingface_pipelines/
 """
 
+from __future__ import annotations
+
+import argparse
+import glob
 import os
+import sys
+import time
+from typing import Any, Callable
+
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
+
+from src import retrieval, ui
 from src.knowledge_base import build_knowledge_base
+
+LLM = Callable[[str], list[dict[str, str]]]
+DEFAULT_DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
+
+# Stands in for the context when nothing in the corpus is relevant.
+NO_CONTEXT = "(no relevant documents were found)"
 
 
 # ──────────────────────────────────────────────
@@ -58,53 +74,134 @@ Answer:"""
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 1: Implement ask_question
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def ask_question(vector_store, llm, question: str) -> dict:
-    """Retrieve relevant chunks and generate an answer.
+def ask_question(vector_store: Any, llm: LLM, question: str, k: int = 3) -> dict[str, Any]:
+    """Retrieve relevant passages and generate an answer.
 
-    Steps:
-      1. Use vector_store.similarity_search(question, k=3) to get
-         the top 3 most relevant document chunks.
-      2. Combine the chunk text into a single context string.
-         (Hint: each chunk has a .page_content attribute)
-      3. Format the PROMPT_TEMPLATE with the context and question.
-      4. Pass the formatted prompt to llm(...) and extract the
-         generated text from the result.
+    Retrieval is not a plain top-k search. `retrieval.retrieve` searches
+    wider, drops passages that are not competitive with the best match,
+    expands each surviving chunk back to its full paragraph, and trims the
+    result to fit the model's 512-token window. See src/retrieval.py.
 
     Args:
         vector_store: FAISS vector store from knowledge_base.py
         llm: Callable from get_llm()
         question: The user's question string
+        k: How many passages to put in the context
 
     Returns:
-        dict with two keys:
-            "answer"  -> str: the generated answer
-            "sources" -> list[str]: the chunk texts that were retrieved
+        dict with:
+            "answer"       -> str: the generated answer
+            "sources"      -> list[str]: the passages used as context
+            "source_files" -> list[str]: the file each passage came from
     """
-    # TODO: implement this (~6-8 lines)
-    raise NotImplementedError("TODO 1: Implement ask_question")
+    passages = retrieval.retrieve(vector_store, question, k)
+    sources = [passage.text for passage in passages]
+    source_files = [passage.source for passage in passages]
+
+    # An empty context is what makes the template's "I don't have enough
+    # information" branch reachable: nothing in the corpus was close enough.
+    context = "\n\n".join(sources) if sources else NO_CONTEXT
+
+    prompt = PROMPT_TEMPLATE.format(context=context, question=question)
+    result = llm(prompt)
+    answer = result[0]["generated_text"].strip()
+
+    return {"answer": answer, "sources": sources, "source_files": source_files}
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # TODO 2: Complete the interactive loop
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-def main():
-    """Interactive Q&A loop.
+def answer_and_render(vector_store: Any, llm: LLM, question: str, k: int) -> None:
+    """Answer one question and print sources + answer."""
+    started = time.perf_counter()
+    with ui.Spinner("searching the knowledge base"):
+        result = ask_question(vector_store, llm, question, k=k)
+    elapsed = time.perf_counter() - started
 
-    Steps:
-      1. Build the knowledge base using build_knowledge_base()
-         with the data/ directory path.
-      2. Load the LLM using get_llm().
-      3. Start a loop that:
-         - Prompts the user for a question with input()
-         - Exits if they type "quit"
-         - Calls ask_question() with their input
-         - Prints the retrieved sources and the answer
-    """
-    data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
+    ui.render_sources(result["sources"], result["source_files"])
+    ui.render_answer(result["answer"], elapsed)
 
-    # TODO: implement this (~10-12 lines)
-    raise NotImplementedError("TODO 2: Complete the interactive loop")
+
+def validate_data_dir(data_dir: str) -> list[str]:
+    """Return the .txt files in data_dir, or raise with a readable message."""
+    if not os.path.isdir(data_dir):
+        raise FileNotFoundError(f"data directory not found: {os.path.abspath(data_dir)}")
+    files = glob.glob(os.path.join(data_dir, "**", "*.txt"), recursive=True)
+    if not files:
+        raise FileNotFoundError(f"no .txt documents in {os.path.abspath(data_dir)}")
+    return files
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="python -m src.pipeline",
+        description="Ask questions about the agency's services, pricing and process.",
+    )
+    parser.add_argument("-q", "--query", help="ask a single question, print the answer, exit")
+    parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR, help="folder of .txt documents")
+    parser.add_argument("-k", "--top-k", type=int, default=3, help="chunks to retrieve (default 3)")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Interactive Q&A loop (or single-shot with --query)."""
+    args = parse_args(argv)
+
+    # Windows consoles default to cp1252 and choke on the box glyphs.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    if args.top_k < 1:
+        ui.error("--top-k must be at least 1")
+        return 2
+
+    try:
+        files = validate_data_dir(args.data_dir)
+    except FileNotFoundError as exc:
+        ui.error(str(exc))
+        return 1
+
+    try:
+        vector_store = build_knowledge_base(args.data_dir)
+        llm = get_llm()
+    except Exception as exc:  # model download failure, corrupt cache, out of memory...
+        ui.error(f"could not start up: {exc}")
+        return 1
+
+    # Single-question mode: answer once and exit (useful for scripting).
+    if args.query:
+        if not args.query.strip():
+            ui.error("--query cannot be empty")
+            return 2
+        answer_and_render(vector_store, llm, args.query.strip(), args.top_k)
+        return 0
+
+    chunk_count = getattr(getattr(vector_store, "index", None), "ntotal", len(files))
+    ui.banner(chunk_count, len(files))
+
+    while True:
+        try:
+            question = input(ui.prompt()).strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            ui.farewell()
+            return 0
+
+        if question.lower() in {"quit", "exit"}:
+            ui.farewell()
+            return 0
+        if not question:
+            continue
+
+        try:
+            answer_and_render(vector_store, llm, question, args.top_k)
+        except KeyboardInterrupt:
+            print()
+            ui.info("cancelled")
+        except Exception as exc:  # keep the session alive on a bad generation
+            ui.error(f"could not answer that: {exc}")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
