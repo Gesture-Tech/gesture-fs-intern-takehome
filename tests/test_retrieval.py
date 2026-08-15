@@ -123,6 +123,52 @@ class TestExpand:
         assert list(cache) == [doc_file]
 
 
+class TestExpandGrowsBareTitles:
+    """A document's own title is a paragraph with no answerable content.
+
+    Found by hand-testing: "what is the marketing?" retrieved the literal
+    title "Starter marketing agency - Services" and nothing else, and the
+    250M-parameter LLM produced "Services" as its best guess from a context
+    that carried no real information.
+    """
+
+    @pytest.fixture
+    def doc_file(self, tmp_path):
+        path = tmp_path / "services.txt"
+        path.write_text(
+            "Starter marketing agency - Services\n"
+            "\n"
+            "SOCIAL MEDIA MANAGEMENT\n"
+            "We manage your brand's presence across Instagram and TikTok.\n"
+            "\n"
+            "SEARCH ENGINE OPTIMIZATION\n"
+            "Our SEO service includes technical audits and keyword research.\n",
+            encoding="utf-8",
+        )
+        return str(path)
+
+    def test_a_bare_title_grows_into_the_section_that_follows(self, doc_file: str) -> None:
+        expanded = expand("Starter marketing agency - Services", doc_file, {})
+        assert "SOCIAL MEDIA MANAGEMENT" in expanded
+        assert "brand's presence" in expanded
+
+    def test_growth_stops_at_one_section_and_does_not_cascade(self, doc_file: str) -> None:
+        expanded = expand("Starter marketing agency - Services", doc_file, {})
+        assert "SEARCH ENGINE OPTIMIZATION" not in expanded
+
+    def test_a_title_with_nothing_after_it_is_returned_as_is(self) -> None:
+        # No second paragraph to grow into: nothing to do but return it.
+        assert expand("Lone Title", "", {}) == "Lone Title"
+
+    def test_a_substantial_paragraph_is_not_grown(self, doc_file: str) -> None:
+        # The SEO section is well over the title threshold on its own, so
+        # expanding it should not also pull in trailing content it doesn't
+        # need.
+        expanded = expand("SEARCH ENGINE OPTIMIZATION", doc_file, {})
+        assert "keyword research" in expanded
+        assert "SOCIAL MEDIA" not in expanded
+
+
 # ────────────────────────────────
 # dedupe
 # ────────────────────────────────

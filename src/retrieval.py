@@ -64,6 +64,14 @@ RELEVANCE_RATIO = 1.2
 # template and the question.
 CONTEXT_CHAR_BUDGET = 1500
 
+# A matched paragraph shorter than this is treated as title-only and grown
+# into the paragraph that follows. Set below the shortest genuine one-line
+# answer in this corpus ("Setup fee is $500 one-time." is 28 characters) and
+# above the longest bare document title ("Starter marketing agency - Pricing
+# Packages" is 44 characters), so it catches titles without swallowing short
+# real answers.
+MIN_PASSAGE_CHARS = 50
+
 _NON_ALNUM = re.compile(r"[^A-Za-z0-9]+")
 
 
@@ -135,12 +143,25 @@ def expand(text: str, source: str, cache: dict[str, list[str]]) -> str:
     Retrieval stays on the small chunk, where the embedding is sharp; the
     model gets the whole paragraph. Returns the chunk unchanged when the
     source cannot be read or the paragraph cannot be located.
+
+    A document's title is its own blank-line-delimited paragraph
+    ("Starter marketing agency - Services"), so it has nothing to grow
+    into by this rule alone - it already *is* the whole paragraph. But a
+    title carries no answerable content, and its words ("marketing",
+    "agency") are generic enough to pass the relevance gate on vague
+    questions ("what is the marketing?"), handing the model a context
+    with nothing in it. When the matched paragraph is that short, pull in
+    the paragraph that follows, the way a reader's eye keeps going past a
+    heading.
     """
     needle = _skeleton(text)
     if not needle:
         return text
-    for paragraph in _paragraphs(source, cache):
+    paragraphs = _paragraphs(source, cache)
+    for i, paragraph in enumerate(paragraphs):
         if needle in _skeleton(paragraph):
+            if len(paragraph) < MIN_PASSAGE_CHARS and i + 1 < len(paragraphs):
+                return f"{paragraph}\n\n{paragraphs[i + 1]}"
             return paragraph
     return text
 
