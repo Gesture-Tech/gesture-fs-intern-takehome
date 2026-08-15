@@ -5,6 +5,7 @@ Run: pytest tests/ -v
 """
 
 import os
+
 import pytest
 from transformers import pipeline as hf_pipeline
 
@@ -95,3 +96,23 @@ class TestAnswerGeneration:
         assert "2,500" in answer or "2500" in answer or "starter" in answer, (
             "Answer should address the pricing question"
         )
+
+
+# ────────────────────────────────
+# Extra tests
+# ────────────────────────────────
+class TestExtraCases:
+    def test_returns_three_sources(self, vector_store, llm):
+        result = ask_question(vector_store, llm, "What services do you offer?")
+        assert len(result["sources"]) == 3
+
+    def test_retrieves_cancellation_info(self, vector_store, llm):
+        result = ask_question(vector_store, llm, "Can I cancel my contract early?")
+        sources = " ".join(result["sources"]).lower()
+        assert "cancel" in sources or "termination" in sources
+
+    def test_empty_question_still_returns_dict(self, vector_store, llm):
+        result = ask_question(vector_store, llm, "")
+        assert isinstance(result, dict)
+        assert "answer" in result
+        assert "sources" in result
